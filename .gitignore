@@ -10,6 +10,7 @@ tmp/
 *.mp4
 *.csv
 *.png
+!docs/*.png
 
 # Python
 __pycache__/

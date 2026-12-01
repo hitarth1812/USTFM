@@ -13,12 +13,38 @@ Gradio demo and evaluation code for **USTFM** (Unified Spatio-Temporal Forgery M
 
 ## Results — Celeb-DF v2 official test list
 
-| Subset | Videos | AUC | Accuracy @ 0.5 |
-|---|---|---|---|
-| Videos unseen during training/validation | 347 (55 real, 292 fake) | 0.9848 | 93.9% |
-| Full official test list | 518 (178 real, 340 fake) | 0.9907 | 94.4% |
+Checkpoint `best_model.pt` (best validation AUC 0.9846, epoch 10), threshold 0.5.
 
-The training split was a random split of all Celeb-DF videos, so 171 of the 518 official test videos were used for training or validation; the 347-video row is the fair number.
+| Metric | Unseen videos (347) | Full test list (518) |
+|---|---|---|
+| Videos (real / fake) | 55 / 292 | 178 / 340 |
+| **AUC** | **0.9848** | 0.9907 |
+| Accuracy | 93.9% | 94.4% |
+| Fakes caught (TPR / recall) | 95.5% | 95.6% |
+| Real videos flagged as fake (FPR) | 14.5% | 7.9% |
+| Precision (FAKE verdicts that are right) | 97.2% | 95.9% |
+
+**Why two columns:** training used a random split of all Celeb-DF videos instead of the official list, so 171 of the 518 official test videos (144 train, 27 validation) were seen during training. The **unseen 347** column is the fair result. Celeb-DF identities also overlap between training and test, so neither column measures generalisation to unseen people.
+
+### Unseen videos (347) — reported result
+
+![Confusion matrix and ROC curve, 347 unseen Celeb-DF v2 test videos](docs/celebdf_unseen347_cm_roc.png)
+
+| Actual \ Predicted | REAL | FAKE |
+|---|---|---|
+| **REAL (55)** | 47 (85.5%) | 8 (14.5%) |
+| **FAKE (292)** | 13 (4.5%) | 279 (95.5%) |
+
+Fake detection is stable at ~95.5%; the weak spot is real videos (14.5% false positives, from only 55 real samples, so ±~2 points per video). The ROC curve suggests a stricter threshold, chosen on validation data, could cut false positives with little loss in recall.
+
+### Full official test list (518) — includes training overlap
+
+![Confusion matrix and ROC curve, full Celeb-DF v2 test list](docs/celebdf_full518_cm_roc.png)
+
+| Actual \ Predicted | REAL | FAKE |
+|---|---|---|
+| **REAL (178)** | 164 (92.1%) | 14 (7.9%) |
+| **FAKE (340)** | 15 (4.4%) | 325 (95.6%) |
 
 ## Setup
 
