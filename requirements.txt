@@ -1,0 +1,17 @@
+torch>=2.1.0
+torchvision
+gradio>=4.0
+gradio_client
+opencv-python
+mediapipe>=0.10
+protobuf>=5.28,<6   # mediapipe 0.10.x needs protobuf 5; with 4.x face detection silently fails
+timm
+fastervit
+numpy
+Pillow
+retina-face
+scikit-learn         # scripts/eval_celebdf.py
+# Optional (Linux + CUDA only). Without these, model_def.py uses MambaRef,
+# a pure-PyTorch port with the same weights layout.
+# causal-conv1d
+# mamba-ssm

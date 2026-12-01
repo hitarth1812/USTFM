@@ -1,0 +1,20 @@
+# Model weights and assets (too large for git; see README)
+*.pt
+*.pth
+*.pth.tar
+*.task
+
+# Data and outputs
+data/
+tmp/
+*.mp4
+*.csv
+*.png
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.gradio/
+*.bak
