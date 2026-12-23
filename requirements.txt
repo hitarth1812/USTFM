@@ -1,17 +1,14 @@
-torch>=2.1.0
-torchvision
-gradio>=4.0
-gradio_client
-opencv-python
-mediapipe>=0.10
-protobuf>=5.28,<6   # mediapipe 0.10.x needs protobuf 5; with 4.x face detection silently fails
-timm
-fastervit
-numpy
-Pillow
-retina-face
-scikit-learn         # scripts/eval_celebdf.py
-# Optional (Linux + CUDA only). Without these, model_def.py uses MambaRef,
-# a pure-PyTorch port with the same weights layout.
-# causal-conv1d
-# mamba-ssm
+# Tested with Python 3.10 on Windows 11 with CUDA 12.1.
+# For a specific CUDA build, install torch and torchvision first (see README).
+torch==2.5.1
+torchvision==0.20.1
+timm==1.0.22
+fastervit==1.0.0
+numpy==2.2.6
+opencv-python==4.13.0.90
+mediapipe==0.10.35
+protobuf>=5.28,<6        # face detection fails silently with protobuf 4
+scikit-learn==1.6.1      # scripts/eval_celebdf.py
+gradio==6.18.0           # app.py only
+
+# Optional CUDA-only packages are listed in requirements-cuda.txt.

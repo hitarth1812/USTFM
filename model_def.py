@@ -1,29 +1,35 @@
+"""USTFM architecture, frame sampling and facial-region extraction."""
+import math
 import os
-os.environ["TF_USE_LEGACY_KERAS"] = "1"
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
+import cv2
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import argparse
-import math
-import warnings
-import numpy as np
-import cv2
-import os
-from typing import Tuple, List, Optional, Dict
-from dataclasses import dataclass
-from pathlib import Path
 
-try:
-    from mamba_ssm import Mamba
-    MAMBA_AVAILABLE = True
-except ImportError:
-    MAMBA_AVAILABLE = False
+# State-space backend. "auto" uses the CUDA package mamba-ssm when it can be
+# imported and the pure-PyTorch port (MambaRef) otherwise. Set USTFM_SSM=ref to
+# force the port, for example to run on CPU on a machine that has mamba-ssm.
+# USTFM_SSM=simple selects an older simplified SSM with a different parameter
+# layout; the released checkpoint does not load into it.
+SSM_BACKEND = os.environ.get("USTFM_SSM", "auto")
+MAMBA_AVAILABLE = False
+if SSM_BACKEND == "auto":
+    try:
+        from mamba_ssm import Mamba
+        MAMBA_AVAILABLE = True
+    except ImportError:
+        pass
 
-if hasattr(torch.serialization, 'add_safe_globals'):
-    torch.serialization.add_safe_globals([argparse.Namespace])
-
-SRM_AVAILABLE = True
+LANDMARKER_URL = (
+    "https://storage.googleapis.com/mediapipe-models/"
+    "face_landmarker/face_landmarker/float16/1/face_landmarker.task"
+)
 
 
 @dataclass
@@ -49,6 +55,9 @@ class USTFMConfig:
     shared_stems: bool = False
     rgb_only: bool = False
     srm_only: bool = False
+    # ImageNet initialisation. Training needs it; inference overwrites every
+    # weight from the checkpoint, so it can skip the download.
+    pretrained_backbones: bool = True
 
     def __post_init__(self):
         self.seq_length = self.num_regions * self.num_frames
@@ -113,8 +122,6 @@ class TemporalSampler:
             frames.append(frames[-1])
         return frames[:self.T]
 
-import urllib.request
-
 
 class FacialRoIExtractor:
     _PE_LANDMARKS = [70, 63, 105, 66, 107, 336, 296, 334, 293, 300, 168, 4]
@@ -141,19 +148,16 @@ class FacialRoIExtractor:
             self._mp_python = None
             self._mp_vision = None
 
-        _base_dir = Path("/kaggle/working") if Path("/kaggle/working").exists() else Path(".")
-        model_path = str(_base_dir / "face_landmarker.task")
+        model_path = os.environ.get("USTFM_LANDMARKER") or str(
+            Path(__file__).resolve().parent / "face_landmarker.task"
+        )
         if not os.path.exists(model_path):
-            print("[INFO] Downloading face_landmarker.task ...")
+            print(f"[INFO] Downloading face_landmarker.task to {model_path} ...")
             try:
-                urllib.request.urlretrieve(
-                    "https://storage.googleapis.com/mediapipe-models/"
-                    "face_landmarker/face_landmarker/float16/1/face_landmarker.task",
-                    model_path
-                )
+                urllib.request.urlretrieve(LANDMARKER_URL, model_path)
             except Exception as e:
                 print(f"[WARN] Failed to download face_landmarker.task: {e}")
-                print("[WARN] MediaPipe landmarker will not be available; RetinaFace fallback will be used.")
+                print("[WARN] Only the Haar and full-frame fallbacks will be used.")
                 model_path = None
         if self._mediapipe_available and model_path is not None and os.path.exists(model_path):
             opts = self._mp_vision.FaceLandmarkerOptions(
@@ -165,22 +169,10 @@ class FacialRoIExtractor:
         else:
             self.landmarker = None
 
-        try:
-            import importlib.util
-            self._retina_available = importlib.util.find_spec("retinaface") is not None
-        except Exception:
-            self._retina_available = False
-        self._retinaface = None  # Lazy-loaded on first use to avoid blocking startup
-
-    def _get_retinaface(self):
-        """Lazy-load RetinaFace on first use to avoid blocking startup."""
-        if self._retinaface is None and self._retina_available:
-            try:
-                from retinaface import RetinaFace as _RF
-                self._retinaface = _RF
-            except Exception:
-                self._retina_available = False
-        return self._retinaface
+        # Haar fallback, as used in training (notebooks/USTM_ORIGINAL.ipynb)
+        self._face_cascade = cv2.CascadeClassifier(
+            cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        )
 
     def _detect(self, frame: np.ndarray):
         if self.landmarker is None:
@@ -209,32 +201,39 @@ class FacialRoIExtractor:
             xs, ys = landmarks
             return self._extract_from_landmarks(frame, xs, ys)
         
-        # Single frame extraction fallback (similar to old logic but cleaner)
-        det = self._detect(frame)
-        if det is not None:
-            return self._extract_from_landmarks(frame, det[0], det[1])
-        
-        rf = self._get_retinaface()
-        if rf is not None:
-            resp = rf.detect_faces(frame)
-            if isinstance(resp, dict) and resp:
-                face = sorted(resp.values(), key=lambda f: f['score'], reverse=True)[0]
-                lm = face['landmarks']
-                x1, y1, x2, y2 = face['facial_area']
-                xs, ys = [], []
-                for pt in lm.values():
-                    xs.append(int(pt[0])); ys.append(int(pt[1]))
-                for px in np.linspace(x1, x2, 75):
-                    for py in np.linspace(y1, y2, 2):
-                        xs.append(int(px)); ys.append(int(py))
-                return self._extract_from_landmarks(frame, xs, ys)
-        # absolute fallback: full frame FF only
-        regions = {}
-        full = cv2.resize(frame, (self.ff_size[1], self.ff_size[0]))
-        regions['FF'] = torch.from_numpy(full).permute(2, 0, 1).float() / 255.0
-        regions['PE'] = None
-        regions['OF'] = None
-        return regions
+        # Matches training (notebooks/USTM_ORIGINAL.ipynb): MediaPipe landmarks,
+        # else Haar face box -> FF only, PE/OF marked occluded (None).
+        h, w = frame.shape[:2]
+        try:
+            det = self._detect(frame)
+            if det is not None:
+                return self._extract_from_landmarks(frame, det[0], det[1])
+
+            gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+            faces = self._face_cascade.detectMultiScale(gray, 1.1, 4)
+            if len(faces) > 0:
+                x, y, wf, hf = max(faces, key=lambda f: f[2] * f[3])
+                x1, y1, x2, y2 = x, y, x + wf, y + hf
+            else:
+                x1, y1, x2, y2 = 0, 0, w, h
+            bw, bh = x2 - x1, y2 - y1
+            exp = 0.1
+            ff_crop = frame[
+                max(0, int(y1 - bh * exp)):min(h, int(y2 + bh * exp)),
+                max(0, int(x1 - bw * exp)):min(w, int(x2 + bw * exp))
+            ]
+            ff = torch.from_numpy(
+                cv2.resize(ff_crop, (self.ff_size[1], self.ff_size[0]))
+            ).permute(2, 0, 1).float() / 255.0
+            return {'FF': ff, 'PE': None, 'OF': None}
+        except Exception as e:
+            print(f"[WARN] FacialRoIExtractor error: {e}")
+            full = cv2.resize(frame, (self.ff_size[1], self.ff_size[0]))
+            return {
+                'FF': torch.from_numpy(full).permute(2, 0, 1).float() / 255.0,
+                'PE': None,
+                'OF': None,
+            }
 
     def _extract_from_landmarks(self, frame: np.ndarray, xs: List[int], ys: List[int]) -> Dict[str, Optional[torch.Tensor]]:
         h, w = frame.shape[:2]
@@ -297,63 +296,13 @@ class FacialRoIExtractor:
             regions.setdefault(k, None)
         return regions
 
-    def extract_regions_sequence(self, frames: List[np.ndarray]) -> List[Dict[str, Optional[torch.Tensor]]]:
-        # Perform detection across all frames in sequence first
-        detections = []
-        for frame in frames:
-            det = self._detect(frame)
-            detections.append(det) # det is (xs, ys) or None
-
-        # Interpolate / Extrapolate missing detections
-        n = len(frames)
-        valid_indices = [i for i, d in enumerate(detections) if d is not None]
-
-        if not valid_indices:
-            rf = self._get_retinaface()
-            if rf is not None:
-                for i, frame in enumerate(frames):
-                    resp = rf.detect_faces(frame)
-                    if isinstance(resp, dict) and resp:
-                        face = sorted(resp.values(), key=lambda f: f['score'], reverse=True)[0]
-                        lm = face['landmarks']
-                        x1, y1, x2, y2 = face['facial_area']
-                        xs, ys = [], []
-                        for pt in lm.values():
-                            xs.append(int(pt[0])); ys.append(int(pt[1]))
-                        for px in np.linspace(x1, x2, 75):
-                            for py in np.linspace(y1, y2, 2):
-                                xs.append(int(px)); ys.append(int(py))
-                        detections[i] = (xs, ys)
-            valid_indices = [i for i, d in enumerate(detections) if d is not None]
-
-        # If we still have some valid detections, interpolate/propagate them
-        if valid_indices:
-            # For each missing detection, find the closest valid index
-            for i in range(n):
-                if detections[i] is None:
-                    # Find closest index
-                    closest_idx = min(valid_indices, key=lambda idx: abs(idx - i))
-                    detections[i] = detections[closest_idx]
-
-        # Finally, extract regions for each frame using the interpolated/tracked landmarks
-        results = []
-        for i, frame in enumerate(frames):
-            det = detections[i]
-            if det is not None:
-                results.append(self._extract_from_landmarks(frame, det[0], det[1]))
-            else:
-                # Absolute fallback to full frame
-                regions = {}
-                full = cv2.resize(frame, (self.ff_size[1], self.ff_size[0]))
-                regions['FF'] = torch.from_numpy(full).permute(2, 0, 1).float() / 255.0
-                regions['PE'] = None
-                regions['OF'] = None
-                results.append(regions)
-        return results
-
-
 
 class SRMFilter(nn.Module):
+    """Fixed high-pass bank: 30 filters applied to each RGB channel (90 outputs).
+
+    The base kernels are symmetric under rotation, so the bank holds three
+    distinct kernels, each repeated ten times (Section 3.2 of the paper).
+    """
     def __init__(self):
         super().__init__()
         kernels = self._build_srm_kernels()
@@ -408,7 +357,7 @@ SpatialBackbone = FasterViT0Backbone
 
 
 class SpectralBackbone(nn.Module):
-    def __init__(self):
+    def __init__(self, pretrained=True):
         super().__init__()
         self.srm = SRMFilter()
         self.adapter = nn.Conv2d(90, 3, kernel_size=1, bias=False)
@@ -419,7 +368,7 @@ class SpectralBackbone(nn.Module):
                 self.adapter.weight[out_ch, start:start + 30, 0, 0] = 1.0 / 30.0
         for param in self.adapter.parameters():
             param.requires_grad = False
-        self.backbone = FasterViT0Backbone(pretrained=True, out_dim=512)
+        self.backbone = FasterViT0Backbone(pretrained=pretrained, out_dim=512)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         srm_feats = self.srm(x)
@@ -436,15 +385,15 @@ class HeterogeneousFeatureStem(nn.Module):
         self.rgb_only = getattr(config, 'rgb_only', False)
         self.srm_only = getattr(config, 'srm_only', False)
         if self.shared_stems:
-            self.spatial_stem = FasterViT0Backbone(pretrained=True, out_dim=config.spatial_feat_dim)
-            self.spectral_stem = SpectralBackbone()
+            self.spatial_stem = FasterViT0Backbone(pretrained=config.pretrained_backbones, out_dim=config.spatial_feat_dim)
+            self.spectral_stem = SpectralBackbone(config.pretrained_backbones)
         else:
             self.spatial_stems = nn.ModuleDict(
-                {name: FasterViT0Backbone(pretrained=True, out_dim=config.spatial_feat_dim) for name in self.region_names}
+                {name: FasterViT0Backbone(pretrained=config.pretrained_backbones, out_dim=config.spatial_feat_dim) for name in self.region_names}
                 if not self.srm_only else {}
             )
             self.spectral_stems = nn.ModuleDict(
-                {name: SpectralBackbone() for name in self.region_names}
+                {name: SpectralBackbone(config.pretrained_backbones) for name in self.region_names}
                 if not self.rgb_only else {}
             )
         in_dim = config.spatial_feat_dim if (self.rgb_only or self.srm_only) else config.joint_dim
@@ -553,8 +502,8 @@ class MambaRef(nn.Module):
 
 
 class SelectiveSSM(nn.Module):
-    """Simplified Selective SSM fallback  B7 FIX: internal residual removed.
-    Residual is now applied exclusively at BidirectionalMambaBlock level
+    """Simplified Selective SSM fallback without an internal residual.
+    The residual is applied at BidirectionalMambaBlock level
     to match mamba_ssm.Mamba behaviour.
     """
     def __init__(self, d_model: int, d_state: int = 16, d_conv: int = 4, expand: int = 2):
@@ -610,7 +559,7 @@ class BidirectionalMambaBlock(nn.Module):
     def __init__(self, config):
         super().__init__()
         d = config.d_model
-        SSMClass = Mamba if MAMBA_AVAILABLE else (SelectiveSSM if os.environ.get('USTFM_SSM') == 'simple' else MambaRef)
+        SSMClass = Mamba if MAMBA_AVAILABLE else (SelectiveSSM if SSM_BACKEND == 'simple' else MambaRef)
         kwargs = dict(d_model=d, d_state=config.mamba_d_state,
                       d_conv=config.mamba_d_conv, expand=config.mamba_expand)
         self.forward_ssm = SSMClass(**kwargs)

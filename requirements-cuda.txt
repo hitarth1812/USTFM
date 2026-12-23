@@ -1,0 +1,10 @@
+# OPTIONAL: official Mamba CUDA kernels (Linux with an NVIDIA GPU and CUDA toolkit).
+# Without them, model_def.py uses a pure-PyTorch port with the same parameter layout.
+#
+# Install requirements.txt first: both packages compile against the installed torch.
+#     pip install --no-build-isolation -r requirements-cuda.txt
+#
+# The training logs do not record the versions used for the paper, and this
+# combination has not been tested with this repository.
+causal-conv1d==1.5.0.post8
+mamba-ssm==2.2.4

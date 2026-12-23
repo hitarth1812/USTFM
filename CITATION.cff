@@ -1,0 +1,26 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the paper below."
+title: "USTFM: code for deepfake video detection"
+type: software
+authors:
+  - family-names: Khatiwala
+    given-names: Hitarth
+  - family-names: Dixit
+    given-names: Rahul
+repository-code: "https://github.com/hitarth1812/USTFM"
+license: MIT
+keywords:
+  - deepfake detection
+  - state-space models
+  - Mamba
+  - noise residuals
+preferred-citation:
+  type: article
+  title: "USTFM: A Unified Spatio-Temporal Forgery Mamba Network for Deepfake Video Detection"
+  authors:
+    - family-names: Khatiwala
+      given-names: Hitarth
+    - family-names: Dixit
+      given-names: Rahul
+  # Update after acceptance, then add: year, doi, volume, issue, start, end
+  journal: "[TO FILL: journal]"

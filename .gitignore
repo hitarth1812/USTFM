@@ -1,21 +1,33 @@
-# Model weights and assets (too large for git; see README)
+# Model weights and downloaded assets (see README for the checkpoint link)
 *.pt
 *.pth
-*.pth.tar
+*.tar
 *.task
+checkpoints/
 
-# Data and outputs
+# Datasets and videos (never redistribute)
 data/
-tmp/
+celebdf_test/
 *.mp4
+*.avi
+
+# Outputs
+results/
+tmp/
+debug_*/
 *.csv
+*.log
 *.png
 !docs/*.png
 
 # Python
 __pycache__/
 *.pyc
+.ipynb_checkpoints/
 .venv/
 venv/
 .gradio/
 *.bak
+
+# Secrets and local settings
+.env
