@@ -27,7 +27,7 @@ fp=np.array([(p[y==0]>x).mean() for x in t])*100; fn=np.array([(p[y==1]<=x).mean
 fig,a=plt.subplots(figsize=(4.3,2.5)); a.step(t,fp,c=B,lw=1.8,where="post"); a.step(t,fn,c=O,lw=1.8,where="post")
 a.axvline(.5,color="#777",lw=.8,ls=(0,(4,3))); a.text(.51,28.5,"default 0.5",fontsize=7.5,color="#555",va="top")
 for q,c in((fp,B),(fn,O)): a.plot(.5,q[500],"o",c=c,ms=5,mec="white",mew=.8); print("at .5",q[500])
-a.text(.03,11.6,"Real videos flagged as fake",color="#222",fontsize=8); a.text(.835,15.2,"Fake videos missed",color="#222",fontsize=8,ha="right")
+a.text(.03,12.3,"Real videos flagged as fake",color="#222",fontsize=8); a.text(.835,15.2,"Fake videos missed",color="#222",fontsize=8,ha="right")
 a.set_ylim(0,30); a.set_xlim(0,1); a.set_xlabel("Decision threshold"); a.set_ylabel("Videos misclassified (%)"); a.spines[["top","right"]].set_visible(False); a.tick_params(length=2); fig.tight_layout(pad=.4)
 fig.savefig(H.parent/"threshold_errors.pdf")
 for x in(.1,.2,.3,.5,.6,.7,.8,.9,.95): i=int(x*1000); print(x,round(fp[i],1),round(fn[i],1))
